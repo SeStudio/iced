@@ -78,7 +78,6 @@ use crate::core::{
 use crate::overlay::menu::{self, Menu};
 
 use std::borrow::Borrow;
-use std::f32;
 
 /// A widget for selecting a single value from a list of options.
 ///
@@ -434,6 +433,17 @@ where
         layout::Node::new(size)
     }
 
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        _renderer: &Renderer,
+        operation: &mut dyn crate::core::widget::Operation,
+    ) {
+        let state = tree.state.downcast_mut::<State<Renderer::Paragraph>>();
+        operation.focusable(None, layout.bounds(), &mut state.focus);
+    }
+
     fn update(
         &mut self,
         tree: &mut Tree,
@@ -446,6 +456,83 @@ where
         _viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<State<Renderer::Paragraph>>();
+
+        if crate::focus::is_pointer_press(event)
+            && !cursor.is_over(layout.bounds())
+        {
+            state.focus.0 = false;
+        }
+        let named = match event {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(named),
+                ..
+            }) => Some(*named),
+            _ if state.is_open && crate::focus::take_cancel() => {
+                Some(keyboard::key::Named::Escape)
+            }
+            _ if (state.focus.0 || state.is_open)
+                && crate::focus::is_activation(event) =>
+            {
+                Some(keyboard::key::Named::Enter)
+            }
+            _ => None,
+        };
+        if let Some(named) = &named
+            && (state.focus.0 || state.is_open)
+        {
+            use keyboard::key::Named;
+            let options = self.options.borrow();
+            let selected = self.selected.as_ref().map(Borrow::borrow);
+            let current = state
+                .hovered_option
+                .or_else(|| options.iter().position(|o| Some(o) == selected));
+            let handled = match (state.is_open, named) {
+                (false, Named::Enter | Named::Space) => {
+                    state.is_open = true;
+                    state.hovered_option = current;
+                    if let Some(on_open) = &self.on_open {
+                        shell.publish(on_open.clone());
+                    }
+                    true
+                }
+                (true, Named::ArrowDown) => {
+                    state.hovered_option = Some(current.map_or(0, |i| {
+                        (i + 1).min(options.len().saturating_sub(1))
+                    }));
+                    true
+                }
+                (true, Named::ArrowUp) => {
+                    state.hovered_option =
+                        Some(current.map_or(0, |i| i.saturating_sub(1)));
+                    true
+                }
+                (true, Named::Enter | Named::Space) => {
+                    state.is_open = false;
+                    if let Some(option) = current.and_then(|i| options.get(i)) {
+                        shell.publish((self.on_select)(option.clone()));
+                    }
+                    if let Some(on_close) = &self.on_close {
+                        shell.publish(on_close.clone());
+                    }
+                    true
+                }
+                (true, Named::Escape | Named::Tab) => {
+                    state.is_open = false;
+                    if let Some(on_close) = &self.on_close {
+                        shell.publish(on_close.clone());
+                    }
+                    *named == Named::Escape
+                }
+                _ => false,
+            };
+            if handled {
+                state.menu.follow =
+                    state.hovered_option.filter(|_| state.is_open);
+                shell.capture_event();
+                shell.request_redraw();
+                return;
+            }
+        }
 
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
@@ -464,6 +551,8 @@ where
                     let selected = self.selected.as_ref().map(Borrow::borrow);
 
                     state.is_open = true;
+                    // Keep keyboard activation directed to the open list.
+                    state.focus.0 = true;
                     state.hovered_option = self
                         .options
                         .borrow()
@@ -595,6 +684,15 @@ where
             },
             style.background,
         );
+
+        if state.focus.0 && crate::focus::visible() {
+            crate::focus::draw_ring(
+                renderer,
+                bounds,
+                style.border.radius.top_left,
+                viewport,
+            );
+        }
 
         let handle = match &self.handle {
             Handle::Arrow { size } => Some((
@@ -767,6 +865,7 @@ struct State<P: text::Paragraph> {
     hovered_option: Option<usize>,
     options: Vec<paragraph::Plain<P>>,
     placeholder: paragraph::Plain<P>,
+    focus: crate::focus::Flag,
 }
 
 impl<P: text::Paragraph> State<P> {
@@ -779,6 +878,7 @@ impl<P: text::Paragraph> State<P> {
             hovered_option: Option::default(),
             options: Vec::new(),
             placeholder: paragraph::Plain::default(),
+            focus: crate::focus::Flag::default(),
         }
     }
 }

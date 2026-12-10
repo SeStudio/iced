@@ -144,6 +144,8 @@ where
 #[derive(Debug)]
 pub struct State {
     tree: Tree,
+    // Scroll the highlighted option into view during layout.
+    pub(crate) follow: Option<usize>,
 }
 
 impl State {
@@ -151,6 +153,7 @@ impl State {
     pub fn new() -> Self {
         Self {
             tree: Tree::empty(),
+            follow: None,
         }
     }
 }
@@ -173,6 +176,7 @@ where
     width: f32,
     target_height: f32,
     class: &'a <Theme as Catalog>::Class<'b>,
+    follow: Option<(usize, Option<Pixels>, text::LineHeight, Padding)>,
 }
 
 impl<'a, 'b, Message, Theme, Renderer> Overlay<'a, 'b, Message, Theme, Renderer>
@@ -207,6 +211,10 @@ where
             class,
         } = menu;
 
+        let follow = state
+            .follow
+            .take()
+            .map(|i| (i, text_size, text_line_height, padding));
         let list = Scrollable::new(List {
             options,
             hovered_option,
@@ -231,6 +239,7 @@ where
             width,
             target_height,
             class,
+            follow,
         }
     }
 }
@@ -261,6 +270,23 @@ where
 
         let node = self.list.layout(self.tree, renderer, &limits);
         let size = node.size();
+
+        if let Some((index, text_size, line_height, padding)) =
+            self.follow.take()
+        {
+            let text_size =
+                text_size.unwrap_or_else(|| renderer.default_size());
+            let row =
+                f32::from(line_height.to_absolute(text_size)) + padding.y();
+            let top = index as f32 * row;
+            crate::scrollable::keep_in_view(
+                self.tree,
+                top,
+                top + row,
+                size.height,
+                row,
+            );
+        }
 
         node.move_to(if space_below > space_above {
             self.position + Vector::new(0.0, self.target_height)

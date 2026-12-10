@@ -1692,6 +1692,29 @@ impl operation::Scrollable for State {
     }
 }
 
+/// Scroll a row into view, keeping the top edge aligned to a row boundary.
+pub(crate) fn keep_in_view(
+    tree: &mut Tree,
+    top: f32,
+    bottom: f32,
+    height: f32,
+    row: f32,
+) {
+    let state = tree.state.downcast_mut::<State>();
+    let current = match state.offset_y {
+        Offset::Absolute(y) => y,
+        Offset::Relative(_) => 0.0,
+    };
+    let wanted = if top < current {
+        top
+    } else if bottom > current + height {
+        ((bottom - height) / row).ceil() * row
+    } else {
+        return;
+    };
+    state.offset_y = Offset::Absolute(wanted.max(0.0));
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Offset {
     Absolute(f32),
