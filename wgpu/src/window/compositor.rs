@@ -255,7 +255,8 @@ pub fn present(
             wgpu::SurfaceError::Outdated => {
                 Err(compositor::SurfaceError::Outdated)
             }
-            wgpu::SurfaceError::Lost => Err(compositor::SurfaceError::Lost),
+            // Reconfigure the existing surface instead of creating a second one for this window.
+            wgpu::SurfaceError::Lost => Err(compositor::SurfaceError::Outdated),
             wgpu::SurfaceError::OutOfMemory => {
                 Err(compositor::SurfaceError::OutOfMemory)
             }
