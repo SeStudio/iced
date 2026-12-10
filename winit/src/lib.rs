@@ -278,8 +278,14 @@ where
                 let poll = self.instance.as_mut().poll(&mut self.context);
 
                 match poll {
-                    task::Poll::Pending => match self.receiver.try_next() {
-                        Ok(Some(control)) => match control {
+                    task::Poll::Pending => {
+                        let task::Poll::Ready(Some(control)) =
+                            self.receiver.poll_next_unpin(&mut self.context)
+                        else {
+                            break;
+                        };
+
+                        match control {
                             Control::ChangeFlow(flow) => {
                                 use winit::event_loop::ControlFlow;
 
@@ -431,11 +437,8 @@ where
                                         );
                                 }
                             }
-                        },
-                        _ => {
-                            break;
                         }
-                    },
+                    }
                     task::Poll::Ready(_) => {
                         event_loop.exit();
                         break;
@@ -557,14 +560,7 @@ async fn run_instance<P>(
     log::info!("System theme: {system_theme:?}");
 
     'next_event: loop {
-        // Empty the queue if possible
-        let event = if let Ok(event) = event_receiver.try_next() {
-            event
-        } else {
-            event_receiver.next().await
-        };
-
-        let Some(event) = event else {
+        let Some(event) = event_receiver.next().await else {
             break;
         };
 
