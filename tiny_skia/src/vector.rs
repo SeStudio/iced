@@ -87,12 +87,18 @@ impl Cache {
     fn load(&mut self, handle: &Handle) -> Option<&usvg::Tree> {
         let id = handle.id();
 
-        // TODO: Reuse `cosmic-text` font database
+        // Reuse the text renderer’s font database when available. It may already be locked during layout.
         if self.fontdb.is_none() {
-            let mut fontdb = usvg::fontdb::Database::new();
-            fontdb.load_system_fonts();
-
-            self.fontdb = Some(Arc::new(fontdb));
+            static SYSTEM_FONTS: std::sync::OnceLock<Arc<usvg::fontdb::Database>> = std::sync::OnceLock::new();
+            let fontdb = SYSTEM_FONTS.get_or_init(|| {
+                if let Ok(mut text) = crate::graphics::text::font_system().try_write() {
+                    return Arc::new(text.raw().db().clone());
+                }
+                let mut fontdb = usvg::fontdb::Database::new();
+                fontdb.load_system_fonts();
+                Arc::new(fontdb)
+            });
+            self.fontdb = Some(Arc::clone(fontdb));
         }
 
         let options = usvg::Options {
