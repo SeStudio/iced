@@ -352,7 +352,8 @@ impl State {
                             svg.opacity,
                             true,
                             atlas_entry,
-                            &mut self.nearest_instances,
+                            // SVG textures are rasterized at integral dimensions. Linear sampling smooths fractional scaling.
+                            &mut self.linear_instances,
                         );
                     }
                 }
