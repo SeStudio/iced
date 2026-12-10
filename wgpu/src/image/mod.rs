@@ -9,6 +9,10 @@ mod raster;
 #[cfg(feature = "svg")]
 mod vector;
 
+/// Limit cache growth between rendered frames. Layout can keep loading images while a window is hidden.
+#[cfg(any(feature = "image", feature = "svg"))]
+const UNDRAWN_MAX: usize = 256;
+
 use crate::Buffer;
 use crate::core::border;
 use crate::core::{Rectangle, Size, Transformation};

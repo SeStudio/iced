@@ -8,6 +8,10 @@ mod primitive;
 mod settings;
 mod text;
 
+/// Limit cache growth between rendered frames. Layout can keep loading images while a window is hidden.
+#[cfg(any(feature = "image", feature = "svg"))]
+const UNDRAWN_MAX: usize = 256;
+
 #[cfg(feature = "image")]
 mod raster;
 

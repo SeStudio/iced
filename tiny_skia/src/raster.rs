@@ -378,6 +378,8 @@ fn blit(
 struct Cache {
     entries: FxHashMap<raster::Id, Option<Entry>>,
     hits: FxHashSet<raster::Id>,
+    drawn: FxHashSet<raster::Id>,
+    loaded_since_trim: usize,
 }
 
 impl Cache {
@@ -386,6 +388,16 @@ impl Cache {
         handle: &raster::Handle,
     ) -> Result<(tiny_skia::PixmapRef<'_>, bool), raster::Error> {
         let id = handle.id();
+
+        if !self.entries.contains_key(&id) {
+            if self.loaded_since_trim >= crate::UNDRAWN_MAX {
+                let drawn = &self.drawn;
+                self.entries.retain(|key, _| drawn.contains(key));
+                self.hits.retain(|key| drawn.contains(key));
+                self.loaded_since_trim = 0;
+            }
+            self.loaded_since_trim += 1;
+        }
 
         if let hash_map::Entry::Vacant(entry) = self.entries.entry(id) {
             let image = match graphics::image::load(handle) {
@@ -442,7 +454,8 @@ impl Cache {
 
     fn trim(&mut self) {
         self.entries.retain(|key, _| self.hits.contains(key));
-        self.hits.clear();
+        self.drawn = std::mem::take(&mut self.hits);
+        self.loaded_since_trim = 0;
     }
 }
 
@@ -501,6 +514,37 @@ mod tests {
                 "pixel {x}"
             );
         }
+    }
+
+    #[test]
+    fn images_loaded_while_nothing_is_drawn_stay_bounded() {
+        let mut cache = Cache::default();
+        for _ in 0..4 * crate::UNDRAWN_MAX {
+            let handle = raster::Handle::from_rgba(1, 1, vec![0u8; 4]);
+            assert!(cache.allocate(&handle).is_ok());
+        }
+        assert!(cache.entries.len() <= crate::UNDRAWN_MAX);
+        assert!(cache.hits.len() <= crate::UNDRAWN_MAX);
+    }
+
+    #[test]
+    fn the_last_drawn_frames_images_outlive_the_undrawn_flush() {
+        let mut cache = Cache::default();
+        let kept: Vec<raster::Handle> = (0..10)
+            .map(|_| raster::Handle::from_rgba(1, 1, vec![0u8; 4]))
+            .collect();
+        for handle in &kept {
+            assert!(cache.allocate(handle).is_ok());
+        }
+        cache.trim();
+        for _ in 0..4 * crate::UNDRAWN_MAX {
+            let _ =
+                cache.allocate(&raster::Handle::from_rgba(1, 1, vec![0u8; 4]));
+        }
+        assert!(
+            kept.iter()
+                .all(|handle| cache.entries.contains_key(&handle.id()))
+        );
     }
 
     #[test]

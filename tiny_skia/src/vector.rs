@@ -71,6 +71,8 @@ impl Pipeline {
 struct Cache {
     trees: FxHashMap<u64, Option<resvg::usvg::Tree>>,
     tree_hits: FxHashSet<u64>,
+    drawn_trees: FxHashSet<u64>,
+    loaded_since_trim: usize,
     rasters: FxHashMap<RasterKey, tiny_skia::Pixmap>,
     raster_hits: FxHashSet<RasterKey>,
     fontdb: Option<Arc<usvg::fontdb::Database>>,
@@ -109,6 +111,16 @@ impl Cache {
                 .clone(),
             ..usvg::Options::default()
         };
+
+        if !self.trees.contains_key(&id) {
+            if self.loaded_since_trim >= crate::UNDRAWN_MAX {
+                let drawn = &self.drawn_trees;
+                self.trees.retain(|key, _| drawn.contains(key));
+                self.tree_hits.retain(|key| drawn.contains(key));
+                self.loaded_since_trim = 0;
+            }
+            self.loaded_since_trim += 1;
+        }
 
         if let hash_map::Entry::Vacant(entry) = self.trees.entry(id) {
             let svg = match handle.data() {
@@ -225,8 +237,9 @@ impl Cache {
         self.trees.retain(|key, _| self.tree_hits.contains(key));
         self.rasters.retain(|key, _| self.raster_hits.contains(key));
 
-        self.tree_hits.clear();
+        self.drawn_trees = std::mem::take(&mut self.tree_hits);
         self.raster_hits.clear();
+        self.loaded_since_trim = 0;
     }
 }
 
@@ -237,5 +250,44 @@ impl std::fmt::Debug for Cache {
             .field("rasters", &self.rasters)
             .field("raster_hits", &self.raster_hits)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(width: usize) -> Handle {
+        Handle::from_memory(format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"8\"/>").into_bytes())
+    }
+
+    #[test]
+    fn svgs_measured_while_nothing_is_drawn_stay_bounded() {
+        let mut cache = Cache::default();
+        for width in 1..=4 * crate::UNDRAWN_MAX {
+            assert_eq!(
+                cache.viewport_dimensions(&doc(width)),
+                Some(Size::new(width as u32, 8))
+            );
+        }
+        assert!(cache.trees.len() <= crate::UNDRAWN_MAX);
+    }
+
+    #[test]
+    fn the_last_drawn_frames_svgs_outlive_the_undrawn_flush() {
+        let mut cache = Cache::default();
+        let icons: Vec<Handle> = (1..=10).map(doc).collect();
+        for icon in &icons {
+            let _ = cache.viewport_dimensions(icon);
+        }
+        cache.trim();
+        for width in 100..100 + 4 * crate::UNDRAWN_MAX {
+            let _ = cache.viewport_dimensions(&doc(width));
+        }
+        assert!(
+            icons
+                .iter()
+                .all(|icon| cache.trees.contains_key(&icon.id()))
+        );
     }
 }

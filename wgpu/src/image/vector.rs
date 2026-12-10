@@ -1,5 +1,6 @@
 use crate::core::svg;
 use crate::core::{Color, Size};
+use crate::image::UNDRAWN_MAX;
 use crate::image::atlas::{self, Atlas};
 
 use resvg::tiny_skia;
@@ -37,8 +38,11 @@ pub struct Cache {
     svgs: FxHashMap<u64, Svg>,
     rasterized: FxHashMap<(u64, u32, u32, ColorFilter), atlas::Entry>,
     svg_hits: FxHashSet<u64>,
+    /// SVGs used by the last rendered frame.
+    drawn: FxHashSet<u64>,
     rasterized_hits: FxHashSet<(u64, u32, u32, ColorFilter)>,
     should_trim: bool,
+    loaded_since_trim: usize,
     fontdb: Option<Arc<usvg::fontdb::Database>>,
 }
 
@@ -51,11 +55,22 @@ impl Cache {
             return self.svgs.get(&handle.id()).unwrap();
         }
 
+        if self.loaded_since_trim >= UNDRAWN_MAX {
+            let (svg_hits, drawn) = (&self.svg_hits, &self.drawn);
+            self.svgs
+                .retain(|k, _| svg_hits.contains(k) || drawn.contains(k));
+            self.loaded_since_trim = 0;
+        }
+
         // Reuse the text renderer’s font database when available. It may already be locked during layout.
         if self.fontdb.is_none() {
-            static SYSTEM_FONTS: std::sync::OnceLock<Arc<usvg::fontdb::Database>> = std::sync::OnceLock::new();
+            static SYSTEM_FONTS: std::sync::OnceLock<
+                Arc<usvg::fontdb::Database>,
+            > = std::sync::OnceLock::new();
             let fontdb = SYSTEM_FONTS.get_or_init(|| {
-                if let Ok(mut text) = crate::graphics::text::font_system().try_write() {
+                if let Ok(mut text) =
+                    crate::graphics::text::font_system().try_write()
+                {
                     return Arc::new(text.raw().db().clone());
                 }
                 let mut fontdb = usvg::fontdb::Database::new();
@@ -91,6 +106,7 @@ impl Cache {
         };
 
         self.should_trim = true;
+        self.loaded_since_trim += 1;
 
         let _ = self.svgs.insert(handle.id(), svg);
         self.svgs.get(&handle.id()).unwrap()
@@ -221,9 +237,11 @@ impl Cache {
 
             retain
         });
+        std::mem::swap(&mut self.drawn, &mut self.svg_hits);
         self.svg_hits.clear();
         self.rasterized_hits.clear();
         self.should_trim = false;
+        self.loaded_since_trim = 0;
     }
 }
 
@@ -233,5 +251,46 @@ impl std::fmt::Debug for Svg {
             Svg::Loaded(_) => write!(f, "Svg::Loaded"),
             Svg::NotFound => write!(f, "Svg::NotFound"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn svgs_measured_without_a_draw_stay_bounded() {
+        let mut cache = Cache::default();
+        for width in 1..=4 * UNDRAWN_MAX {
+            let doc = format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"8\"/>"
+            );
+            let size = cache
+                .load(&svg::Handle::from_memory(doc.into_bytes()))
+                .viewport_dimensions();
+            assert_eq!(size, Size::new(width as u32, 8));
+        }
+        assert!(cache.svgs.len() <= UNDRAWN_MAX);
+    }
+
+    #[test]
+    fn the_last_drawn_frames_svgs_outlive_the_undrawn_flush() {
+        let doc = |width: usize| {
+            svg::Handle::from_memory(format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"8\"/>").into_bytes())
+        };
+        let mut cache = Cache::default();
+        let icons: Vec<u64> = (1..=10)
+            .map(|w| {
+                let h = doc(w);
+                let _ = cache.load(&h);
+                h.id()
+            })
+            .collect();
+        cache.drawn = icons.iter().copied().collect();
+        for width in 100..100 + 4 * UNDRAWN_MAX {
+            let _ = cache.load(&doc(width));
+        }
+        assert!(icons.iter().all(|id| cache.svgs.contains_key(id)));
+        assert!(cache.svgs.len() <= UNDRAWN_MAX + icons.len());
     }
 }

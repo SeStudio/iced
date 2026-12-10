@@ -1,6 +1,7 @@
 use crate::core::Size;
 use crate::core::image;
 use crate::graphics;
+use crate::image::UNDRAWN_MAX;
 use crate::image::atlas::{self, Atlas};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -55,6 +56,7 @@ pub struct Cache {
     map: FxHashMap<image::Id, Memory>,
     hits: FxHashSet<image::Id>,
     should_trim: bool,
+    loaded_since_trim: usize,
 }
 
 impl Cache {
@@ -65,6 +67,15 @@ impl Cache {
     }
 
     pub fn insert(&mut self, handle: &image::Handle, memory: Memory) {
+        // Retain uploaded images when discarding entries loaded only for layout.
+        if self.loaded_since_trim >= UNDRAWN_MAX {
+            self.map
+                .retain(|_, memory| matches!(memory, Memory::Device { .. }));
+            let map = &self.map;
+            self.hits.retain(|id| map.contains_key(id));
+            self.loaded_since_trim = 0;
+        }
+        self.loaded_since_trim += 1;
         let _ = self.map.insert(handle.id(), memory);
         let _ = self.hits.insert(handle.id());
 
@@ -119,5 +130,22 @@ impl Cache {
 
         self.hits.clear();
         self.should_trim = false;
+        self.loaded_since_trim = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn images_measured_without_a_draw_stay_bounded() {
+        let mut cache = Cache::default();
+        for _ in 0..4 * UNDRAWN_MAX {
+            let handle = image::Handle::from_rgba(1, 1, vec![0u8; 4]);
+            cache.insert(&handle, Memory::load(&handle));
+        }
+        assert!(cache.map.len() <= UNDRAWN_MAX);
+        assert!(cache.hits.len() <= UNDRAWN_MAX);
     }
 }
