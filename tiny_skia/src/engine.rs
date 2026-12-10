@@ -574,7 +574,7 @@ impl Engine {
     ) {
         match image {
             #[cfg(feature = "image")]
-            Image::Raster { image, bounds, .. } => {
+            Image::Raster { image, bounds, clip_bounds } => {
                 let physical_bounds = *bounds * _transformation;
 
                 if !_clip_bounds.intersects(&physical_bounds) {
@@ -596,11 +596,15 @@ impl Engine {
                 self.raster_pipeline.draw(
                     &image.handle,
                     image.filter_method,
+                    image.border_radius.into(),
+                    image.snap,
                     *bounds,
+                    *clip_bounds,
                     image.opacity,
                     _pixels,
                     transform,
                     clip_mask,
+                    _clip_bounds,
                 );
             }
             #[cfg(feature = "svg")]
