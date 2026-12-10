@@ -74,9 +74,13 @@ impl Cache {
             let map = &self.map;
             self.hits.retain(|id| map.contains_key(id));
             self.loaded_since_trim = 0;
+            let _ = crate::diagnostics::UNDRAWN_DROPS
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         self.loaded_since_trim += 1;
         let _ = self.map.insert(handle.id(), memory);
+        crate::diagnostics::IMAGES
+            .store(self.map.len(), std::sync::atomic::Ordering::Relaxed);
         let _ = self.hits.insert(handle.id());
 
         self.should_trim = true;
@@ -131,6 +135,8 @@ impl Cache {
         self.hits.clear();
         self.should_trim = false;
         self.loaded_since_trim = 0;
+        crate::diagnostics::IMAGES
+            .store(self.map.len(), std::sync::atomic::Ordering::Relaxed);
     }
 }
 

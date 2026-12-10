@@ -60,6 +60,8 @@ impl Cache {
             self.svgs
                 .retain(|k, _| svg_hits.contains(k) || drawn.contains(k));
             self.loaded_since_trim = 0;
+            let _ = crate::diagnostics::UNDRAWN_DROPS
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
 
         // Reuse the text renderer’s font database when available. It may already be locked during layout.
@@ -109,6 +111,8 @@ impl Cache {
         self.loaded_since_trim += 1;
 
         let _ = self.svgs.insert(handle.id(), svg);
+        crate::diagnostics::SVGS
+            .store(self.svgs.len(), std::sync::atomic::Ordering::Relaxed);
         self.svgs.get(&handle.id()).unwrap()
     }
 
@@ -242,6 +246,8 @@ impl Cache {
         self.rasterized_hits.clear();
         self.should_trim = false;
         self.loaded_since_trim = 0;
+        crate::diagnostics::SVGS
+            .store(self.svgs.len(), std::sync::atomic::Ordering::Relaxed);
     }
 }
 

@@ -277,6 +277,7 @@ pub fn present(
                 // Present the frame
                 on_pre_present();
                 frame.present();
+                crate::diagnostics::presented();
             }));
 
             if rendered.is_err() {
@@ -287,6 +288,7 @@ pub fn present(
             Ok(())
         }
         Err(error) => {
+            crate::diagnostics::failed();
             match error {
                 wgpu::SurfaceError::Timeout => {
                     Err(compositor::SurfaceError::Timeout)
@@ -328,7 +330,12 @@ impl graphics::Compositor for Compositor {
                     settings.present_mode = present_mode;
                 }
 
-                Ok(new(settings, compatible_window, shell).await?)
+                // Keep the initialization error available after another renderer takes over.
+                let compositor = new(settings, compatible_window, shell).await;
+                if let Err(error) = &compositor {
+                    crate::diagnostics::window_failed(format!("{error:?}"));
+                }
+                Ok(compositor?)
             }
             Some(backend) => Err(graphics::Error::GraphicsAdapterNotFound {
                 backend: "wgpu",
