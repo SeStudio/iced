@@ -12,7 +12,8 @@ use bytemuck::{Pod, Zeroable};
 
 use std::mem;
 
-const INITIAL_INSTANCES: usize = 2_000;
+// Buffers grow on demand. Keep allocations small for layers containing only a few quads.
+const INITIAL_INSTANCES: usize = 64;
 
 /// The properties of a quad.
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]

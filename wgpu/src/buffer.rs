@@ -42,7 +42,8 @@ impl<T: bytemuck::Pod> Buffer<T> {
     }
 
     pub fn resize(&mut self, device: &wgpu::Device, new_count: usize) -> bool {
-        let new_size = next_copy_size::<T>(new_count);
+        // Leave room for subsequent instances when growing the buffer.
+        let new_size = next_copy_size::<T>(new_count.next_power_of_two());
 
         if self.size < new_size {
             self.raw = device.create_buffer(&wgpu::BufferDescriptor {
