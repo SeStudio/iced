@@ -263,3 +263,10 @@ useless_conversion = "deny"
 
 [workspace.lints.rustdoc]
 broken_intra_doc_links = "forbid"
+
+[patch.crates-io]
+iced_debug = { path = "debug" }
+iced_graphics = { path = "graphics" }
+iced_highlighter = { path = "highlighter" }
+iced_program = { path = "program" }
+iced_renderer = { path = "renderer" }

@@ -1,4 +1,5 @@
 [package]
+workspace = ".."
 name = "iced_tiny_skia"
 description = "A software renderer for iced on top of tiny-skia"
 version.workspace = true
@@ -22,8 +23,8 @@ x11 = ["softbuffer/x11", "softbuffer/x11-dlopen"]
 wayland = ["softbuffer/wayland", "softbuffer/wayland-dlopen"]
 
 [dependencies]
-iced_debug.workspace = true
-iced_graphics.workspace = true
+iced_debug.version = "0.14.0"
+iced_graphics.version = "0.14.0"
 
 bytemuck.workspace = true
 cosmic-text.workspace = true

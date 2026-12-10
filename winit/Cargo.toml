@@ -1,4 +1,5 @@
 [package]
+workspace = ".."
 name = "iced_winit"
 description = "A runtime for iced on top of winit"
 version.workspace = true
@@ -23,8 +24,8 @@ x11 = ["winit/x11", "window_clipboard/x11"]
 wayland = ["winit/wayland", "winit/wayland-dlopen", "winit/wayland-csd-adwaita", "window_clipboard/wayland"]
 
 [dependencies]
-iced_debug.workspace = true
-iced_program.workspace = true
+iced_debug.version = "0.14.0"
+iced_program.version = "0.14.0"
 
 log.workspace = true
 rustc-hash.workspace = true
