@@ -374,6 +374,8 @@ where
 
 struct ListState {
     is_hovered: Option<bool>,
+    // Select on release so dragging can scroll the menu.
+    pressed: Option<usize>,
 }
 
 impl<T, Message, Theme, Renderer> Widget<Message, Theme, Renderer>
@@ -388,7 +390,10 @@ where
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(ListState { is_hovered: None })
+        tree::State::new(ListState {
+            is_hovered: None,
+            pressed: None,
+        })
     }
 
     fn size(&self) -> Size<Length> {
@@ -441,6 +446,24 @@ where
                     && let Some(index) = *self.hovered_option
                     && let Some(option) = self.options.get(index)
                 {
+                    // Defer selection when the compositor reports a touch as a mouse press.
+                    if crate::focus::mouse_is_finger() {
+                        tree.state.downcast_mut::<ListState>().pressed = Some(index);
+                    } else {
+                        shell.publish((self.on_selected)(option.clone()));
+                    }
+                    shell.capture_event();
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                if crate::focus::mouse_is_finger() =>
+            {
+                let pressed = tree.state.downcast_mut::<ListState>().pressed.take();
+                if cursor.is_over(layout.bounds())
+                    && pressed.is_some()
+                    && pressed == *self.hovered_option
+                    && let Some(option) = pressed.and_then(|i| self.options.get(i))
+                {
                     shell.publish((self.on_selected)(option.clone()));
                     shell.capture_event();
                 }
@@ -487,16 +510,28 @@ where
                         f32::from(self.text_line_height.to_absolute(text_size))
                             + self.padding.y();
 
-                    *self.hovered_option =
-                        Some((cursor_position.y / option_height) as usize);
-
-                    if let Some(index) = *self.hovered_option
+                    let index = (cursor_position.y / option_height) as usize;
+                    *self.hovered_option = Some(index);
+                    tree.state.downcast_mut::<ListState>().pressed = Some(index);
+                    shell.capture_event();
+                }
+            }
+            Event::Touch(touch::Event::FingerLifted { .. }) => {
+                let pressed = tree.state.downcast_mut::<ListState>().pressed.take();
+                if let Some(cursor_position) = cursor.position_in(layout.bounds()) {
+                    let text_size = self.text_size.unwrap_or_else(|| renderer.default_size());
+                    let option_height = f32::from(self.text_line_height.to_absolute(text_size)) + self.padding.y();
+                    let index = (cursor_position.y / option_height) as usize;
+                    if pressed == Some(index)
                         && let Some(option) = self.options.get(index)
                     {
                         shell.publish((self.on_selected)(option.clone()));
                         shell.capture_event();
                     }
                 }
+            }
+            Event::Touch(touch::Event::FingerLost { .. }) => {
+                tree.state.downcast_mut::<ListState>().pressed = None;
             }
             _ => {}
         }

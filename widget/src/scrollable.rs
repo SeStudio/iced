@@ -617,6 +617,31 @@ where
         }
 
         let mut update = || {
+            // Cancel the child press when the gesture becomes a scroll.
+            const TOUCH_SLOP: f32 = 10.0;
+            match event {
+                Event::Touch(touch::Event::FingerPressed {
+                    position, ..
+                }) if !(mouse_over_x_scrollbar || mouse_over_y_scrollbar) => {
+                    state.touch_start =
+                        bounds.contains(*position).then_some(*position);
+                    state.touch_moved = false;
+                }
+                Event::Touch(
+                    touch::Event::FingerLifted { .. }
+                    | touch::Event::FingerLost { .. },
+                ) => {
+                    state.touch_start = None;
+                }
+                Event::Mouse(mouse::Event::ButtonPressed(
+                    mouse::Button::Left,
+                )) if !(mouse_over_x_scrollbar || mouse_over_y_scrollbar) => {
+                    state.mouse_drag =
+                        cursor_over_scrollable.map(|at| (at, false));
+                }
+                _ => {}
+            }
+
             if let Some(scroller_grabbed_at) = state.y_scroller_grabbed_at() {
                 match event {
                     Event::Mouse(mouse::Event::CursorMoved { .. })
@@ -826,6 +851,192 @@ where
                     *cursor = *cursor - translation;
                 }
             };
+
+            // Only drag a control that captured the press when emulating touch.
+            match event {
+                Event::Mouse(mouse::Event::ButtonPressed(_))
+                    if shell.is_event_captured()
+                        && !crate::focus::mouse_is_finger() =>
+                {
+                    state.mouse_drag = None;
+                }
+                Event::Mouse(mouse::Event::CursorMoved { position })
+                    if !shell.is_event_captured() =>
+                {
+                    if let Some((last, dragging)) = state.mouse_drag
+                        && (dragging || last.distance(*position) > TOUCH_SLOP)
+                    {
+                        let before = (state.offset_x, state.offset_y);
+                        state.scroll(
+                            self.direction.align(last - *position),
+                            bounds,
+                            content_bounds,
+                        );
+                        if dragging
+                            || (state.offset_x, state.offset_y) != before
+                        {
+                            if !dragging {
+                                // Cancel the pressed control once touch-style dragging begins.
+                                let translation = state.translation(
+                                    self.direction,
+                                    bounds,
+                                    content_bounds,
+                                );
+                                self.content.as_widget_mut().update(
+                                    &mut tree.children[0],
+                                    &Event::Touch(touch::Event::FingerLost {
+                                        id: touch::Finger(u64::MAX),
+                                        position: *position,
+                                    }),
+                                    content,
+                                    cursor.levitate() + translation,
+                                    renderer,
+                                    clipboard,
+                                    shell,
+                                    &Rectangle {
+                                        y: bounds.y + translation.y,
+                                        x: bounds.x + translation.x,
+                                        ..bounds
+                                    },
+                                );
+                            }
+                            state.mouse_drag = Some((*position, true));
+                            let _ = notify_scroll(
+                                state,
+                                &self.on_scroll,
+                                bounds,
+                                content_bounds,
+                                shell,
+                            );
+                            shell.capture_event();
+                            shell.request_redraw();
+                            return;
+                        }
+                    }
+                }
+                Event::Mouse(mouse::Event::ButtonReleased(
+                    mouse::Button::Left,
+                )) => {
+                    if state
+                        .mouse_drag
+                        .take()
+                        .is_some_and(|(_, dragging)| dragging)
+                    {
+                        shell.capture_event();
+                    }
+                }
+                _ => {}
+            }
+
+            // Leave navigation keys available to focus traversal while the focus ring is visible.
+            if let Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(named),
+                ..
+            }) = event
+                && !shell.is_event_captured()
+                && cursor_over_scrollable.is_some()
+                && !crate::focus::visible()
+            {
+                use keyboard::key::Named;
+                let page = bounds.height * 0.9;
+                let by = match named {
+                    Named::PageDown => Some(page),
+                    Named::PageUp => Some(-page),
+                    Named::End => Some(content_bounds.height),
+                    Named::Home => Some(-content_bounds.height),
+                    _ => None,
+                };
+                if let Some(by) = by {
+                    let before = state.offset_y;
+                    state.scroll(
+                        self.direction.align(Vector::new(0.0, by)),
+                        bounds,
+                        content_bounds,
+                    );
+                    if state.offset_y != before {
+                        let _ = notify_scroll(
+                            state,
+                            &self.on_scroll,
+                            bounds,
+                            content_bounds,
+                            shell,
+                        );
+                        shell.capture_event();
+                        shell.request_redraw();
+                        return;
+                    }
+                }
+            }
+
+            // Give nested scrollables the first chance to consume the drag.
+            if let Event::Touch(touch::Event::FingerMoved { id, position }) =
+                event
+                && !shell.is_event_captured()
+            {
+                let scrolling =
+                    matches!(state.interaction, Interaction::TouchScrolling(_));
+                let from = match state.interaction {
+                    Interaction::TouchScrolling(at) => Some(at),
+                    _ => state
+                        .touch_start
+                        .filter(|start| start.distance(*position) > TOUCH_SLOP),
+                };
+                if let Some(from) = from {
+                    let before = (state.offset_x, state.offset_y);
+                    state.scroll(
+                        self.direction.align(from - *position),
+                        bounds,
+                        content_bounds,
+                    );
+                    // Let an outer scrollable handle an unconsumed gesture.
+                    let moved = (state.offset_x, state.offset_y) != before;
+                    state.touch_moved |= moved;
+                    if scrolling && !state.touch_moved {
+                        state.interaction =
+                            Interaction::TouchScrolling(*position);
+                        return;
+                    }
+                    if scrolling || moved {
+                        if !scrolling {
+                            state.touch_start = None;
+                            let translation = state.translation(
+                                self.direction,
+                                bounds,
+                                content_bounds,
+                            );
+                            self.content.as_widget_mut().update(
+                                &mut tree.children[0],
+                                &Event::Touch(touch::Event::FingerLost {
+                                    id: *id,
+                                    position: *position,
+                                }),
+                                content,
+                                cursor.levitate() + translation,
+                                renderer,
+                                clipboard,
+                                shell,
+                                &Rectangle {
+                                    y: bounds.y + translation.y,
+                                    x: bounds.x + translation.x,
+                                    ..bounds
+                                },
+                            );
+                        }
+                        state.interaction =
+                            Interaction::TouchScrolling(*position);
+                        let _ = notify_scroll(
+                            state,
+                            &self.on_scroll,
+                            bounds,
+                            content_bounds,
+                            shell,
+                        );
+                        shell.capture_event();
+                        shell.request_redraw();
+                        return;
+                    }
+                }
+            }
 
             if matches!(
                 event,
@@ -1644,6 +1855,12 @@ struct State {
     last_notified: Option<Viewport>,
     last_scrolled: Option<Instant>,
     is_scrollbar_visible: bool,
+    // Initial touch position, including presses captured by children.
+    touch_start: Option<Point>,
+    // Keep handling the gesture once it has scrolled this viewport.
+    touch_moved: bool,
+    // Last pointer position and whether the drag threshold has been crossed.
+    mouse_drag: Option<(Point, bool)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1669,6 +1886,9 @@ impl Default for State {
             last_notified: None,
             last_scrolled: None,
             is_scrollbar_visible: true,
+            touch_start: None,
+            touch_moved: false,
+            mouse_drag: None,
         }
     }
 }
