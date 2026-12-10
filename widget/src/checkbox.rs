@@ -257,11 +257,11 @@ where
     Theme: Catalog,
 {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<widget::text::State<Renderer::Paragraph>>()
+        tree::Tag::of::<State<Renderer::Paragraph>>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(widget::text::State::<Renderer::Paragraph>::default())
+        tree::State::new(State::<Renderer::Paragraph>::default())
     }
 
     fn size(&self) -> Size<Length> {
@@ -287,9 +287,10 @@ where
             |_| layout::Node::new(Size::new(self.size, self.size)),
             |limits| {
                 if let Some(label) = self.label.as_deref() {
-                    let state = tree
+                    let state = &mut tree
                     .state
-                    .downcast_mut::<widget::text::State<Renderer::Paragraph>>();
+                    .downcast_mut::<State<Renderer::Paragraph>>()
+                    .text;
 
                     widget::text::layout(
                         state,
@@ -317,7 +318,7 @@ where
 
     fn update(
         &mut self,
-        _tree: &mut Tree,
+        tree: &mut Tree,
         event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
@@ -326,15 +327,42 @@ where
         shell: &mut Shell<'_, Message>,
         _viewport: &Rectangle,
     ) {
+        let state = tree.state.downcast_mut::<State<Renderer::Paragraph>>();
+        if crate::focus::is_pointer_press(event) {
+            state.focus.0 = false;
+        }
+        if state.focus.0
+            && crate::focus::is_activation(event)
+            && let Some(on_toggle) = &self.on_toggle
+        {
+            shell.publish((on_toggle)(!self.is_checked));
+            shell.capture_event();
+            return;
+        }
+        // Wait for release so a drag can cancel the toggle.
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
             | Event::Touch(touch::Event::FingerPressed { .. }) => {
-                let mouse_over = cursor.is_over(layout.bounds());
+                let mouse_over = cursor.is_over(crate::focus::hit_area(event, layout.bounds()));
 
-                if mouse_over && let Some(on_toggle) = &self.on_toggle {
+                if mouse_over && self.on_toggle.is_some() {
+                    state.pressed = true;
+                    shell.capture_event();
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+            | Event::Touch(touch::Event::FingerLifted { .. }) => {
+                let over = cursor.is_over(crate::focus::hit_area(event, layout.bounds()));
+                if std::mem::take(&mut state.pressed)
+                    && over
+                    && let Some(on_toggle) = &self.on_toggle
+                {
                     shell.publish((on_toggle)(!self.is_checked));
                     shell.capture_event();
                 }
+            }
+            Event::Touch(touch::Event::FingerLost { .. }) => {
+                state.pressed = false;
             }
             _ => {}
         }
@@ -439,14 +467,29 @@ where
             }
         }
 
+        if tree
+            .state
+            .downcast_ref::<State<Renderer::Paragraph>>()
+            .focus
+            .0
+            && crate::focus::visible()
+        {
+            crate::focus::draw_ring(
+                renderer,
+                layout.bounds(),
+                style.border.radius.top_left,
+                viewport,
+            );
+        }
+
         if self.label.is_none() {
             return;
         }
 
         {
             let label_layout = children.next().unwrap();
-            let state: &widget::text::State<Renderer::Paragraph> =
-                tree.state.downcast_ref();
+            let state =
+                &tree.state.downcast_ref::<State<Renderer::Paragraph>>().text;
 
             crate::text::draw(
                 renderer,
@@ -463,11 +506,15 @@ where
 
     fn operate(
         &mut self,
-        _tree: &mut Tree,
+        tree: &mut Tree,
         layout: Layout<'_>,
         _renderer: &Renderer,
         operation: &mut dyn widget::Operation,
     ) {
+        if self.on_toggle.is_some() {
+            let state = tree.state.downcast_mut::<State<Renderer::Paragraph>>();
+            operation.focusable(None, layout.bounds(), &mut state.focus);
+        }
         if let Some(label) = self.label.as_deref() {
             operation.text(None, layout.bounds(), label);
         }
@@ -703,5 +750,21 @@ fn styled(
             color: border,
         },
         text_color: None,
+    }
+}
+
+struct State<P: text::Paragraph> {
+    text: widget::text::State<P>,
+    focus: crate::focus::Flag,
+    pressed: bool,
+}
+
+impl<P: text::Paragraph> Default for State<P> {
+    fn default() -> Self {
+        Self {
+            text: widget::text::State::default(),
+            focus: crate::focus::Flag::default(),
+            pressed: false,
+        }
     }
 }
