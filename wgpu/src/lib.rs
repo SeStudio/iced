@@ -22,6 +22,8 @@
 )]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![allow(missing_docs)]
+// Checking that the image upload worker is Send traverses the wgpu resource types.
+#![recursion_limit = "256"]
 pub mod layer;
 pub mod primitive;
 pub mod settings;
