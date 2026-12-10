@@ -1651,9 +1651,15 @@ fn find_cursor_position<P: text::Paragraph>(
         .hit_test(Point::new(x + offset, text_bounds.height / 2.0))
         .map(text::Hit::cursor)?;
 
+    // Password bullets and stale layout can produce a byte offset inside a character.
+    let mut end = char_offset.min(value.len());
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+
     Some(
         unicode_segmentation::UnicodeSegmentation::graphemes(
-            &value[..char_offset.min(value.len())],
+            &value[..end],
             true,
         )
         .count(),
