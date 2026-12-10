@@ -7,6 +7,14 @@ use crate::graphics::{self, Shell, Viewport};
 use crate::settings::{self, Settings};
 use crate::{Engine, Renderer};
 
+static RENDERER_LOST: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a fatal device or presentation failure disabled rendering.
+pub fn renderer_lost() -> bool {
+    RENDERER_LOST.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A window graphics backend for iced powered by `wgpu`.
 pub struct Compositor {
     instance: wgpu::Instance,
@@ -183,6 +191,24 @@ impl Compositor {
 
             match result {
                 Ok((device, queue)) => {
+                    // Device loss and allocation failures disable presentation for the rest of the session.
+                    device.on_uncaptured_error(std::sync::Arc::new(|error| {
+                        let msg = error.to_string();
+                        let lower = msg.to_lowercase();
+                        if lower.contains("device is lost") || lower.contains("out of memory") {
+                            RENDERER_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
+                            log::error!("wgpu: renderer lost: {msg}");
+                        } else {
+                            panic!("wgpu uncaptured error: {msg}");
+                        }
+                    }));
+                    // A device can also be lost while acquiring a frame.
+                    device.set_device_lost_callback(|reason, msg| {
+                        if reason == wgpu::DeviceLostReason::Unknown {
+                            RENDERER_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
+                            log::error!("wgpu: device lost: {msg}");
+                        }
+                    });
                     let engine = Engine::new(
                         &adapter,
                         device,
@@ -229,39 +255,53 @@ pub fn present(
     background_color: Color,
     on_pre_present: impl FnOnce(),
 ) -> Result<(), compositor::SurfaceError> {
+    // Returning Lost would make the event loop request another redraw on the failed device.
+    use std::sync::atomic::Ordering;
+    if RENDERER_LOST.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     match surface.get_current_texture() {
         Ok(frame) => {
-            let view = &frame
-                .texture
-                .create_view(&wgpu::TextureViewDescriptor::default());
+            let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let view = &frame
+                    .texture
+                    .create_view(&wgpu::TextureViewDescriptor::default());
 
-            let _submission = renderer.present(
-                Some(background_color),
-                frame.texture.format(),
-                view,
-                viewport,
-            );
+                let _submission = renderer.present(
+                    Some(background_color),
+                    frame.texture.format(),
+                    view,
+                    viewport,
+                );
 
-            // Present the frame
-            on_pre_present();
-            frame.present();
+                // Present the frame
+                on_pre_present();
+                frame.present();
+            }));
+
+            if rendered.is_err() {
+                RENDERER_LOST.store(true, Ordering::Relaxed);
+                return Ok(());
+            }
 
             Ok(())
         }
-        Err(error) => match error {
-            wgpu::SurfaceError::Timeout => {
-                Err(compositor::SurfaceError::Timeout)
+        Err(error) => {
+            match error {
+                wgpu::SurfaceError::Timeout => {
+                    Err(compositor::SurfaceError::Timeout)
+                }
+                wgpu::SurfaceError::Outdated => {
+                    Err(compositor::SurfaceError::Outdated)
+                }
+                // Reconfigure the existing surface. Some backends disallow a second surface for the same window.
+                wgpu::SurfaceError::Lost => Err(compositor::SurfaceError::Outdated),
+                wgpu::SurfaceError::OutOfMemory => {
+                    Err(compositor::SurfaceError::OutOfMemory)
+                }
+                wgpu::SurfaceError::Other => Err(compositor::SurfaceError::Other),
             }
-            wgpu::SurfaceError::Outdated => {
-                Err(compositor::SurfaceError::Outdated)
-            }
-            // Reconfigure the existing surface instead of creating a second one for this window.
-            wgpu::SurfaceError::Lost => Err(compositor::SurfaceError::Outdated),
-            wgpu::SurfaceError::OutOfMemory => {
-                Err(compositor::SurfaceError::OutOfMemory)
-            }
-            wgpu::SurfaceError::Other => Err(compositor::SurfaceError::Other),
-        },
+        }
     }
 }
 
