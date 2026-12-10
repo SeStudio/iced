@@ -834,7 +834,33 @@ fn rounded_box_sdf(
 }
 
 pub fn adjust_clip_mask(clip_mask: &mut tiny_skia::Mask, bounds: Rectangle) {
-    clip_mask.clear();
+    // Only the previous clip can contain nonzero coverage. Clear the whole mask if its identity changed.
+    type Filled = (usize, u32, u32, [usize; 4]);
+    thread_local! {
+        static FILLED: std::cell::Cell<Option<Filled>> = const { std::cell::Cell::new(None) };
+    }
+    let (width, height) = (clip_mask.width(), clip_mask.height());
+    let mask = (clip_mask.data().as_ptr() as usize, width, height);
+    match FILLED.get() {
+        Some((address, w, h, [left, top, right, bottom]))
+            if (address, w, h) == mask =>
+        {
+            let stride = width as usize;
+            let data = clip_mask.data_mut();
+            for row in top..bottom {
+                data[row * stride + left..row * stride + right].fill(0);
+            }
+        }
+        _ => clip_mask.clear(),
+    }
+    let span = |from: f32, to: f32, limit: u32| {
+        let start = (from.floor() - 1.0).max(0.0) as usize;
+        let end = ((to.ceil() + 1.0).max(0.0) as usize).min(limit as usize);
+        (start.min(end), end)
+    };
+    let (left, right) = span(bounds.x, bounds.x + bounds.width, width);
+    let (top, bottom) = span(bounds.y, bounds.y + bounds.height, height);
+    FILLED.set(Some((mask.0, mask.1, mask.2, [left, top, right, bottom])));
 
     let path = {
         let mut builder = tiny_skia::PathBuilder::new();
