@@ -15,6 +15,8 @@ pub struct Compositor {
     alpha_mode: wgpu::CompositeAlphaMode,
     engine: Engine,
     settings: Settings,
+    // Keep the adapter selection surface for the first window that uses it.
+    spare_surface: Option<(wgpu::rwh::RawWindowHandle, wgpu::Surface<'static>)>,
 }
 
 /// A compositor error.
@@ -76,6 +78,10 @@ impl Compositor {
                 .collect();
             log::info!("Available adapters: {available_adapters:#?}");
         }
+
+        let compatible_handle = compatible_window.as_ref().and_then(|window| {
+            window.window_handle().ok().map(|handle| handle.as_raw())
+        });
 
         #[allow(unsafe_code)]
         let compatible_surface = compatible_window
@@ -193,6 +199,7 @@ impl Compositor {
                         alpha_mode,
                         engine,
                         settings,
+                        spare_surface: compatible_handle.zip(compatible_surface),
                     });
                 }
                 Err(error) => {
@@ -305,10 +312,20 @@ impl graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) -> Self::Surface {
-        let mut surface = self
-            .instance
-            .create_surface(window)
-            .expect("Create surface");
+        let same_window = |raw: &wgpu::rwh::RawWindowHandle| {
+            window
+                .window_handle()
+                .is_ok_and(|handle| handle.as_raw() == *raw)
+        };
+        let mut surface = match self.spare_surface.take() {
+            Some((raw, surface)) if same_window(&raw) => surface,
+            spare => {
+                self.spare_surface = spare;
+                self.instance
+                    .create_surface(window)
+                    .expect("Create surface")
+            }
+        };
 
         if width > 0 && height > 0 {
             self.configure_surface(&mut surface, width, height);
