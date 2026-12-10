@@ -216,8 +216,48 @@ where
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        if let Event::Mouse(_)
-        | Event::Window(window::Event::RedrawRequested(_)) = event
+        // Show the tooltip after keyboard focus has settled.
+        if let Event::Window(window::Event::RedrawRequested(_)) = event {
+            let state = tree.state.downcast_mut::<State>();
+            let focused = crate::focus::visible() && {
+                let mut find = FindFocus(false);
+                self.content.as_widget_mut().operate(
+                    &mut tree.children[0],
+                    layout,
+                    renderer,
+                    &mut find,
+                );
+                find.0
+            };
+            let now = Instant::now();
+            match (*state, focused) {
+                (State::Idle | State::Hovered { .. }, true) => {
+                    *state = State::Focused { at: now };
+                    shell.request_redraw_at(now + FOCUS_DELAY);
+                }
+                (State::Focused { at }, true) if at.elapsed() < FOCUS_DELAY => {
+                    shell.request_redraw_at(now + FOCUS_DELAY - at.elapsed());
+                }
+                (State::Focused { .. }, true) => {
+                    *state = State::FocusOpen;
+                    shell.invalidate_layout();
+                }
+                (State::Focused { .. }, false) => *state = State::Idle,
+                (State::FocusOpen, false) => {
+                    *state = State::Idle;
+                    shell.invalidate_layout();
+                }
+                _ => (),
+            }
+        }
+
+        let focus_driven = matches!(
+            tree.state.downcast_ref::<State>(),
+            State::Focused { .. } | State::FocusOpen
+        );
+        if !focus_driven
+            && let Event::Mouse(_)
+            | Event::Window(window::Event::RedrawRequested(_)) = event
         {
             let state = tree.state.downcast_mut::<State>();
             let now = Instant::now();
@@ -267,6 +307,7 @@ where
                     }
                 }
                 (State::Open { .. }, Some(_)) | (State::Idle, None) => (),
+                (State::Focused { .. } | State::FocusOpen, _) => (),
             }
         }
 
@@ -340,7 +381,12 @@ where
             translation,
         );
 
-        let tooltip = if let State::Open { cursor_position } = *state {
+        let open_at = match *state {
+            State::Open { cursor_position } => Some(cursor_position),
+            State::FocusOpen => Some(layout.bounds().center()),
+            _ => None,
+        };
+        let tooltip = if let Some(cursor_position) = open_at {
             Some(overlay::Element::new(Box::new(Overlay {
                 position: layout.position() + translation,
                 tooltip: &mut self.tooltip,
@@ -428,6 +474,33 @@ enum State {
     Open {
         cursor_position: Point,
     },
+    /// Delay the tooltip after focus changes.
+    Focused {
+        at: Instant,
+    },
+    FocusOpen,
+}
+
+const FOCUS_DELAY: Duration = Duration::from_millis(700);
+
+struct FindFocus(bool);
+
+impl widget::Operation for FindFocus {
+    fn traverse(
+        &mut self,
+        operate: &mut dyn FnMut(&mut dyn widget::Operation),
+    ) {
+        operate(self);
+    }
+
+    fn focusable(
+        &mut self,
+        _id: Option<&widget::Id>,
+        _bounds: Rectangle,
+        state: &mut dyn widget::operation::Focusable,
+    ) {
+        self.0 |= state.is_focused();
+    }
 }
 
 struct Overlay<'a, 'b, Message, Theme, Renderer>
