@@ -75,6 +75,7 @@ where
 {
     content: Element<'a, Message, Theme, Renderer>,
     on_press: Option<OnPress<'a, Message>>,
+    id: Option<crate::core::widget::Id>,
     width: Length,
     height: Length,
     padding: Padding,
@@ -112,6 +113,7 @@ where
         Button {
             content,
             on_press: None,
+            id: None,
             width: size.width.fluid(),
             height: size.height.fluid(),
             padding: DEFAULT_PADDING,
@@ -136,6 +138,12 @@ where
     /// Sets the [`Padding`] of the [`Button`].
     pub fn padding<P: Into<Padding>>(mut self, padding: P) -> Self {
         self.padding = padding.into();
+        self
+    }
+
+    /// Sets the [`Id`](crate::core::widget::Id) the focus operations see.
+    pub fn id(mut self, id: impl Into<crate::core::widget::Id>) -> Self {
+        self.id = Some(id.into());
         self
     }
 
@@ -201,6 +209,7 @@ where
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct State {
     is_pressed: bool,
+    focus: crate::focus::Flag,
 }
 
 impl<'a, Message, Theme, Renderer> Widget<Message, Theme, Renderer>
@@ -262,6 +271,14 @@ where
         operation: &mut dyn Operation,
     ) {
         operation.container(None, layout.bounds());
+        if self.on_press.is_some() {
+            let state = tree.state.downcast_mut::<State>();
+            operation.focusable(
+                self.id.as_ref(),
+                layout.bounds(),
+                &mut state.focus,
+            );
+        }
         operation.traverse(&mut |operation| {
             self.content.as_widget_mut().operate(
                 &mut tree.children[0],
@@ -294,7 +311,20 @@ where
             viewport,
         );
 
+        // Clear focus even if a different widget captured the press.
+        if crate::focus::is_pointer_press(event) {
+            tree.state.downcast_mut::<State>().focus.0 = false;
+        }
+
         if shell.is_event_captured() {
+            return;
+        }
+        if tree.state.downcast_ref::<State>().focus.0
+            && let Some(on_press) = &self.on_press
+            && crate::focus::is_activation(event)
+        {
+            shell.publish(on_press.get());
+            shell.capture_event();
             return;
         }
 
@@ -302,7 +332,7 @@ where
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
             | Event::Touch(touch::Event::FingerPressed { .. }) => {
                 if self.on_press.is_some() {
-                    let bounds = layout.bounds();
+                    let bounds = crate::focus::hit_area(event, layout.bounds());
 
                     if cursor.is_over(bounds) {
                         let state = tree.state.downcast_mut::<State>();
@@ -321,7 +351,7 @@ where
                     if state.is_pressed {
                         state.is_pressed = false;
 
-                        let bounds = layout.bounds();
+                        let bounds = crate::focus::hit_area(event, layout.bounds());
 
                         if cursor.is_over(bounds) {
                             shell.publish(on_press.get());
@@ -392,6 +422,7 @@ where
             );
         }
 
+        let outer_viewport = *viewport;
         let viewport = if self.clip {
             bounds.intersection(viewport).unwrap_or(*viewport)
         } else {
@@ -409,6 +440,16 @@ where
             cursor,
             &viewport,
         );
+
+        if tree.state.downcast_ref::<State>().focus.0 && crate::focus::visible()
+        {
+            crate::focus::draw_ring(
+                renderer,
+                bounds,
+                style.border.radius.top_left,
+                &outer_viewport,
+            );
+        }
     }
 
     fn mouse_interaction(
