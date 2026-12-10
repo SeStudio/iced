@@ -144,9 +144,7 @@ impl Engine {
             }
         }
 
-        pixels.fill_path(
-            &path,
-            &tiny_skia::Paint {
+        let paint = tiny_skia::Paint {
                 shader: match background {
                     Background::Color(color) => {
                         tiny_skia::Shader::SolidColor(into_color(*color))
@@ -195,11 +193,25 @@ impl Engine {
                 },
                 anti_alias: true,
                 ..tiny_skia::Paint::default()
-            },
-            tiny_skia::FillRule::EvenOdd,
+            };
+
+        if !fill_in_bands(
+            pixels,
+            &paint,
+            quad.bounds,
+            fill_border_radius,
             transform,
+            clip_bounds,
             clip_mask,
-        );
+        ) {
+            pixels.fill_path(
+                &path,
+                &paint,
+                tiny_skia::FillRule::EvenOdd,
+                transform,
+                clip_mask,
+            );
+        }
 
         if border_width > 0.0 {
             // Border path is offset by half the border width
@@ -665,7 +677,153 @@ fn into_transform(transformation: Transformation) -> tiny_skia::Transform {
     }
 }
 
-fn rounded_rectangle(
+/// Fill the rectangular interior directly and antialias the rounded edges.
+/// Return false for transforms or sizes that require the full path.
+fn fill_in_bands(
+    pixels: &mut tiny_skia::PixmapMut<'_>,
+    paint: &tiny_skia::Paint<'_>,
+    bounds: Rectangle,
+    radii: [f32; 4],
+    transform: tiny_skia::Transform,
+    clip_bounds: Rectangle,
+    clip_mask: Option<&tiny_skia::Mask>,
+) -> bool {
+    let tiny_skia::Transform {
+        sx,
+        kx,
+        ky,
+        sy,
+        tx,
+        ty,
+    } = transform;
+    if kx != 0.0 || ky != 0.0 || sx <= 0.0 || sy <= 0.0 {
+        return false;
+    }
+    let [top_left, top_right, bottom_right, bottom_left] = radii;
+    let (top_radius, bottom_radius) =
+        (top_left.max(top_right), bottom_left.max(bottom_right));
+    if (bounds.height - top_radius - bottom_radius) * sy < 8.0 {
+        return false;
+    }
+    let to_logical = |device_y: f32| (device_y - ty) / sy;
+    let (top, bottom) = (bounds.y, bounds.y + bounds.height);
+    let device_top = if top_radius > 0.0 {
+        ((top + top_radius) * sy + ty).ceil()
+    } else {
+        top * sy + ty
+    };
+    let device_bottom = if bottom_radius > 0.0 {
+        ((bottom - bottom_radius) * sy + ty).floor()
+    } else {
+        bottom * sy + ty
+    };
+    if device_bottom <= device_top {
+        return false;
+    }
+    let (middle_top, middle_bottom) =
+        (to_logical(device_top), to_logical(device_bottom));
+    // The mask keeps or drops whole pixels, so a clip edge inside a pixel is the mask's to cut.
+    let clip_left = clip_bounds.x.floor();
+    let clip_right = (clip_bounds.x + clip_bounds.width).ceil();
+    let (clip_top_device, clip_bottom_device) = (
+        clip_bounds.y.floor(),
+        (clip_bounds.y + clip_bounds.height).ceil(),
+    );
+    let (clip_top, clip_bottom) =
+        (to_logical(clip_top_device), to_logical(clip_bottom_device));
+    let left = (bounds.x * sx + tx).max(clip_left);
+    let right = ((bounds.x + bounds.width) * sx + tx).min(clip_right);
+    if right <= left {
+        return true;
+    }
+    let band = |y: f32, height: f32, corners: [f32; 4]| {
+        rounded_rectangle(
+            Rectangle {
+                x: bounds.x,
+                y,
+                width: bounds.width,
+                height,
+            },
+            corners,
+        )
+    };
+    if middle_top > top && middle_top > clip_top && top < clip_bottom {
+        let path = band(top, middle_top - top, [top_left, top_right, 0.0, 0.0]);
+        pixels.fill_path(
+            &path,
+            paint,
+            tiny_skia::FillRule::EvenOdd,
+            transform,
+            clip_mask,
+        );
+    }
+    // In device pixels: fill_rect takes its fast path only without a transform. The rim of partly
+    // covered pixels goes through the path filler, which anti-aliases them as the whole path does.
+    let (from, to) = (
+        device_top.max(clip_top_device),
+        device_bottom.min(clip_bottom_device),
+    );
+    if to > from
+        && let Some(outer) = tiny_skia::Rect::from_ltrb(left, from, right, to)
+    {
+        let mut device = paint.clone();
+        device.shader.transform(transform);
+        let identity = tiny_skia::Transform::identity();
+        let inner = tiny_skia::Rect::from_ltrb(
+            left.ceil(),
+            from.ceil(),
+            right.floor(),
+            to.floor(),
+        );
+        match inner {
+            Some(inner) if inner == outer => {
+                pixels.fill_rect(outer, &device, identity, clip_mask)
+            }
+            Some(inner) => {
+                pixels.fill_rect(inner, &device, identity, clip_mask);
+                let mut rim = tiny_skia::PathBuilder::new();
+                rim.push_rect(outer);
+                rim.push_rect(inner);
+                if let Some(rim) = rim.finish() {
+                    pixels.fill_path(
+                        &rim,
+                        &device,
+                        tiny_skia::FillRule::EvenOdd,
+                        identity,
+                        clip_mask,
+                    );
+                }
+            }
+            None => pixels.fill_path(
+                &tiny_skia::PathBuilder::from_rect(outer),
+                &device,
+                tiny_skia::FillRule::EvenOdd,
+                identity,
+                clip_mask,
+            ),
+        }
+    }
+    if bottom > middle_bottom
+        && bottom > clip_top
+        && middle_bottom < clip_bottom
+    {
+        let path = band(
+            middle_bottom,
+            bottom - middle_bottom,
+            [0.0, 0.0, bottom_right, bottom_left],
+        );
+        pixels.fill_path(
+            &path,
+            paint,
+            tiny_skia::FillRule::EvenOdd,
+            transform,
+            clip_mask,
+        );
+    }
+    true
+}
+
+pub(crate) fn rounded_rectangle(
     bounds: Rectangle,
     border_radius: [f32; 4],
 ) -> tiny_skia::Path {
@@ -883,4 +1041,89 @@ pub fn adjust_clip_mask(clip_mask: &mut tiny_skia::Mask, bounds: Rectangle) {
         false,
         tiny_skia::Transform::default(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bands_draw_what_the_whole_path_draws() {
+        let paint = tiny_skia::Paint {
+            shader: tiny_skia::Shader::SolidColor(
+                tiny_skia::Color::from_rgba8(40, 120, 200, 230),
+            ),
+            anti_alias: true,
+            ..tiny_skia::Paint::default()
+        };
+        let mut checked = 0;
+        for (i, scale) in [1.0f32, 1.25, 1.5, 2.0].into_iter().enumerate() {
+            for step in 0..60 {
+                let f = step as f32 * 0.137 + i as f32 * 0.31;
+                let bounds = Rectangle {
+                    x: 3.0 + f.fract() * 7.0,
+                    y: 2.0 + (f * 1.7).fract() * 5.0,
+                    width: 40.0 + f * 3.0,
+                    height: 30.0 + (f * 2.3).fract() * 40.0,
+                };
+                let r = (f * 0.9).fract() * 12.0;
+                let radii = [
+                    r,
+                    r * 0.5,
+                    (r - 2.0).max(0.0),
+                    if step % 3 == 0 { 0.0 } else { r },
+                ];
+                let clip = Rectangle {
+                    x: 5.3 + (f * 3.1).fract() * 20.0,
+                    y: 4.6 + (f * 1.3).fract() * 15.0,
+                    width: 50.0 + (f * 0.7).fract() * 40.0,
+                    height: 40.0 + (f * 2.9).fract() * 50.0,
+                };
+                let transform = tiny_skia::Transform::from_scale(scale, scale);
+                let draw = |bands: bool| {
+                    let mut pixmap = tiny_skia::Pixmap::new(220, 220).unwrap();
+                    let mut mask = tiny_skia::Mask::new(220, 220).unwrap();
+                    adjust_clip_mask(&mut mask, clip);
+                    let mut pixels = pixmap.as_mut();
+                    let drawn = bands
+                        && fill_in_bands(
+                            &mut pixels,
+                            &paint,
+                            bounds,
+                            radii,
+                            transform,
+                            clip,
+                            Some(&mask),
+                        );
+                    if !bands {
+                        let path = rounded_rectangle(bounds, radii);
+                        pixels.fill_path(
+                            &path,
+                            &paint,
+                            tiny_skia::FillRule::EvenOdd,
+                            transform,
+                            Some(&mask),
+                        );
+                    }
+                    (pixmap, drawn)
+                };
+                let (whole, _) = draw(false);
+                let (banded, drawn) = draw(true);
+                if drawn {
+                    checked += 1;
+                    let differ = whole
+                        .data()
+                        .iter()
+                        .zip(banded.data())
+                        .filter(|(a, b)| a != b)
+                        .count();
+                    assert_eq!(
+                        differ, 0,
+                        "{bounds:?} radii {radii:?} x{scale} clip {clip:?}"
+                    );
+                }
+            }
+        }
+        assert!(checked > 150, "{checked}");
+    }
 }
