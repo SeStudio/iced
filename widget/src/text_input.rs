@@ -1156,6 +1156,17 @@ where
 
                             shell.capture_event();
                         }
+                        // Let focus navigation handle horizontal arrows at the ends of the text.
+                        keyboard::Key::Named(key::Named::ArrowLeft)
+                            if !modifiers.shift()
+                                && !modifiers.jump()
+                                && !modifiers.macos_command()
+                                && state.cursor.state(&self.value) == cursor::State::Index(0) => {}
+                        keyboard::Key::Named(key::Named::ArrowRight)
+                            if !modifiers.shift()
+                                && !modifiers.jump()
+                                && !modifiers.macos_command()
+                                && state.cursor.state(&self.value) == cursor::State::Index(self.value.len()) => {}
                         keyboard::Key::Named(key::Named::ArrowLeft) => {
                             let cursor_before = state.cursor;
 
