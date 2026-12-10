@@ -28,6 +28,7 @@ pub use winit;
 
 pub mod clipboard;
 pub mod conversion;
+pub mod inject;
 
 mod error;
 mod proxy;
@@ -61,7 +62,6 @@ use window::WindowManager;
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::mem::ManuallyDrop;
-use std::slice;
 use std::sync::Arc;
 
 /// Runs a [`Program`] with the provided settings.
@@ -811,9 +811,30 @@ async fn run_instance<P>(
                                 window.state.surface_version();
                         }
 
+                        let glided = inject::is_target(&window.raw)
+                            .then(inject::glide)
+                            .flatten()
+                            .and_then(|(at, moving)| {
+                                if moving {
+                                    window.raw.request_redraw();
+                                }
+                                let window_event = inject::window_event(
+                                    inject::Pointer::MovedTo(at),
+                                    window.state.scale_factor(),
+                                );
+                                window.state.update(&program, &window.raw, &window_event);
+                                conversion::window_event(
+                                    window_event,
+                                    window.state.scale_factor(),
+                                    window.state.modifiers(),
+                                )
+                            });
+
                         let redraw_event = core::Event::Window(
                             window::Event::RedrawRequested(Instant::now()),
                         );
+                        let mut redraw_events: Vec<_> =
+                            glided.into_iter().chain([redraw_event.clone()]).collect();
 
                         let cursor = window.state.cursor();
 
@@ -826,13 +847,20 @@ async fn run_instance<P>(
 
                         let state = loop {
                             let message_count = messages.len();
-                            let (state, _) = interface.update(
-                                slice::from_ref(&redraw_event),
+                            let (state, statuses) = interface.update(
+                                &redraw_events,
                                 cursor,
                                 &mut window.renderer,
                                 &mut clipboard,
                                 &mut messages,
                             );
+                            if redraw_events.len() > 1 {
+                                runtime.broadcast(subscription::Event::Interaction {
+                                    window: id,
+                                    event: redraw_events.remove(0),
+                                    status: statuses[0],
+                                });
+                            }
 
                             if message_count == messages.len()
                                 && !state.has_layout_changed()
@@ -1104,6 +1132,19 @@ async fn run_instance<P>(
                                 &mut system_theme,
                             );
                         } else {
+                            let real = match &window_event {
+                                _ if !inject::is_target(&window.raw) => true,
+                                winit::event::WindowEvent::CursorMoved { position, .. } => {
+                                    let scale = f64::from(window.state.scale_factor());
+                                    inject::real_moved(Point::new((position.x / scale) as f32, (position.y / scale) as f32))
+                                }
+                                winit::event::WindowEvent::CursorLeft { .. } => !inject::active(),
+                                _ => true,
+                            };
+                            if !real {
+                                continue;
+                            }
+
                             window.state.update(
                                 &program,
                                 &window.raw,
@@ -1123,6 +1164,28 @@ async fn run_instance<P>(
                         if actions > 0 {
                             proxy.free_slots(actions);
                             actions = 0;
+                        }
+
+                        if let Some(window) = window_manager.first() {
+                            inject::remember(&window.raw);
+                        }
+                        let buttons = inject::take_buttons();
+                        if let Some((id, window)) =
+                            window_manager.iter_mut().next().filter(|_| !buttons.is_empty())
+                        {
+                            // A click lands where the pointer is by now, drawn or not.
+                            let at = inject::glide().map(|(at, _)| inject::Pointer::MovedTo(at));
+                            for pointer in at.into_iter().chain(buttons) {
+                                let window_event = inject::window_event(pointer, window.state.scale_factor());
+                                window.state.update(&program, &window.raw, &window_event);
+                                if let Some(event) = conversion::window_event(
+                                    window_event,
+                                    window.state.scale_factor(),
+                                    window.state.modifiers(),
+                                ) {
+                                    events.push((id, event));
+                                }
+                            }
                         }
 
                         if events.is_empty()

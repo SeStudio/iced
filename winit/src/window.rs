@@ -245,6 +245,11 @@ where
     }
 
     pub fn update_mouse(&mut self, interaction: mouse::Interaction) {
+        let interaction = if crate::inject::active() {
+            mouse::Interaction::Hidden
+        } else {
+            interaction
+        };
         if interaction != self.mouse_interaction {
             if let Some(icon) = conversion::mouse_interaction(interaction) {
                 self.raw.set_cursor(icon);
