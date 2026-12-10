@@ -331,9 +331,10 @@ impl Atlas {
         let total_bytes =
             bytes_per_row * (height + padding.height * 2) as usize;
 
+        // DX12 requires a 512-byte placement alignment on devices without unrestricted copy pitch.
         let buffer_slice = belt.allocate(
             wgpu::BufferSize::new(total_bytes as u64).unwrap(),
-            wgpu::BufferSize::new(8 * 4).unwrap(),
+            wgpu::BufferSize::new(512).unwrap(),
             device,
         );
 
