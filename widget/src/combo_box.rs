@@ -550,6 +550,21 @@ where
         // do nothing so the children don't get cleared
     }
 
+    fn operate(
+        &mut self,
+        tree: &mut widget::Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn widget::Operation,
+    ) {
+        self.text_input.operate(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            operation,
+        );
+    }
+
     fn update(
         &mut self,
         tree: &mut widget::Tree,
